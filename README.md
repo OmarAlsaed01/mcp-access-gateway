@@ -1,24 +1,29 @@
-# mcp-access-gateway
+<div align="center">
+
+# 🔐 MCP Access Gateway
+
+**Use your local MCP servers from claude.ai, on any device, without opening a port.**
+
+A small origin proxy that puts any local MCP server behind Cloudflare Tunnel and Cloudflare Access, and re-checks every request at your machine.
 
 [![CI](https://github.com/OmarAlsaed01/mcp-access-gateway/actions/workflows/ci.yml/badge.svg)](https://github.com/OmarAlsaed01/mcp-access-gateway/actions/workflows/ci.yml)
+![Type](https://img.shields.io/badge/type-MCP%20gateway-d97757)
+![License](https://img.shields.io/badge/license-MIT-green)
 
-Securely expose **any local MCP server** to claude.ai (web, desktop, and mobile) using **Cloudflare Tunnel + Cloudflare Access**, without opening a single inbound port and without writing an OAuth server.
+</div>
 
-The repo is small on purpose: one ~230-line Python proxy, a self-contained test suite, and Windows scripts that run everything as boot-time background tasks.
+---
 
-## The problem
+## Why
 
-Many useful MCP servers only run on your own machine: they hold local credentials, read local files, or talk to services that are only reachable from your network. Desktop clients can launch them over stdio, but **claude.ai connectors (and therefore the Claude mobile apps) can only talk to remote servers over HTTPS, and they expect an OAuth login flow.**
+Many useful MCP servers only run on your own machine: they hold local credentials, read local files, or talk to services that are only reachable from your network. Desktop clients can launch them over stdio, but **claude.ai connectors (and therefore the Claude mobile apps) can only talk to remote servers over HTTPS, and they expect an OAuth login flow.** The usual ways there are port forwarding (exposes your network and IP), a quick tunnel with no auth (one leaked URL away from anyone), or writing your own OAuth server (a lot of security-critical code).
 
-Getting there usually means one of these:
+This project lets Cloudflare handle the public edge and the OAuth login, keeps the machine outbound-only, and **verifies every request again at the origin** so a single misconfiguration doesn't expose the server.
 
-- **Port forwarding** opens your home network to the internet and exposes your IP.
-- **A quick tunnel with no auth** puts the server one leaked URL away from anyone.
-- **Writing your own OAuth authorization server** is a lot of security-critical code to get right.
-
-This project takes a different route: let Cloudflare handle the public edge and the OAuth login, keep the machine outbound-only, and **verify every request again at the origin** so a single misconfiguration doesn't expose the server.
-
-## Architecture
+- **No inbound ports.** `cloudflared` dials out; your home IP isn't published in DNS.
+- **No OAuth code to write.** Cloudflare Access (Managed OAuth) is the authorization server.
+- **Defense in depth.** The proxy re-verifies the Access JWT (signature, issuer, audience, expiry, email allowlist) before anything reaches your server.
+- **Small on purpose.** One ~230-line Python proxy, a self-contained test suite, and Windows scripts that run it all as boot-time background tasks.
 
 ```mermaid
 flowchart LR
@@ -58,39 +63,7 @@ Defense in depth: each layer assumes the one in front of it could be misconfigur
 | **Outbound-only tunnel** | `cloudflared` dials out to Cloudflare. No inbound ports, no router changes, and your home IP isn't published in DNS. |
 | **Header hygiene** | `Authorization`, `Cookie`, the Access JWT, service-token headers, and `Origin` are stripped before forwarding, so the MCP server never sees edge credentials. `Host` is rewritten to the upstream, which keeps MCP SDK DNS-rebinding protection happy. |
 
-## Repository layout
-
-| File | Purpose |
-|---|---|
-| `access_proxy.py` | The origin auth proxy (Starlette + httpx + PyJWT). Runs with `uv run --script`, dependencies declared inline. |
-| `test_proxy.py` | Self-contained tests with a fake MCP upstream and a throwaway signing key. No network or real server needed. |
-| `proxy-config.example.json` | Template for `proxy-config.json` (gitignored). |
-| `server-command.example.cmd` | Template for `server-command.cmd` (gitignored): the command that starts your MCP server. |
-| `run-proxy.cmd`, `run-server.cmd` | Launchers used by the scheduled tasks. They write to `logs\` with simple size-based rotation. |
-| `install-tasks.ps1` | Registers both launchers as boot-time scheduled tasks. |
-| `remote-switch.ps1` | Local kill switch: `off`, `on`, `status`. |
-| `gateway-ports.ps1` | Helper that reads the ports from your config for the two scripts above. |
-
-`access_proxy.py` is cross-platform. The `.cmd`/`.ps1` wrappers are for Windows; on Linux or macOS, run the same two commands under systemd or launchd instead.
-
-## Configuration
-
-`proxy-config.json` sits next to `access_proxy.py` (or set `GATEWAY_CONFIG` to another path). Each key can be overridden by an environment variable.
-
-| Key | Env var | Default | Meaning |
-|---|---|---|---|
-| `team_domain` | `ACCESS_TEAM_DOMAIN` | *(required)* | Your Zero Trust team domain, e.g. `<team>.cloudflareaccess.com`. Sets the expected issuer and the key URL. |
-| `aud` | `ACCESS_AUD` | *(required)* | The Access application's Application Audience (AUD) tag. |
-| `allowed_emails` | `ACCESS_ALLOWED_EMAILS` (comma-separated) | *(required)* | Exact emails allowed through. Case-insensitive, no wildcards. |
-| `listen_port` | `GATEWAY_LISTEN_PORT` | `8485` | Port the proxy listens on (always on `127.0.0.1`). |
-| `upstream` | `GATEWAY_UPSTREAM` | `http://127.0.0.1:8484` | Base URL of your local MCP server. |
-| `log_dir` | `GATEWAY_LOG_DIR` | `logs` | Where `proxy.log` goes. Relative paths are relative to the repo folder. |
-
-None of these values are secrets (Cloudflare's signature is what proves a token), but they describe your deployment, so the real file stays out of git.
-
-The upstream server's launch command lives in `server-command.cmd`. Any MCP server that supports the **streamable HTTP** transport works. Bind it to `127.0.0.1` on the `upstream` port.
-
-## Setup
+## 📦 Install
 
 **Prerequisites:** a Cloudflare account with a domain on Cloudflare DNS (the free Zero Trust plan is enough), [`uv`](https://docs.astral.sh/uv/), `cloudflared`, and an MCP server that speaks streamable HTTP. The steps below use `tools.example.com` as the public hostname.
 
@@ -145,19 +118,40 @@ This registers two scheduled tasks (`\MCP-Gateway\MCP Gateway Server` and `\MCP-
 - run as **your** user via **S4U** ("run whether user is logged on or not"). Windows doesn't store your password; the trade-off is no access to network shares, which a localhost service doesn't need.
 - start at boot, restart on failure, and have a 5-minute watchdog trigger in case restarts run out.
 
-### 5. Verify
+### Configuration reference
+
+`proxy-config.json` sits next to `access_proxy.py` (or set `GATEWAY_CONFIG` to another path). Each key can be overridden by an environment variable.
+
+| Key | Env var | Default | Meaning |
+|---|---|---|---|
+| `team_domain` | `ACCESS_TEAM_DOMAIN` | *(required)* | Your Zero Trust team domain, e.g. `<team>.cloudflareaccess.com`. Sets the expected issuer and the key URL. |
+| `aud` | `ACCESS_AUD` | *(required)* | The Access application's Application Audience (AUD) tag. |
+| `allowed_emails` | `ACCESS_ALLOWED_EMAILS` (comma-separated) | *(required)* | Exact emails allowed through. Case-insensitive, no wildcards. |
+| `listen_port` | `GATEWAY_LISTEN_PORT` | `8485` | Port the proxy listens on (always on `127.0.0.1`). |
+| `upstream` | `GATEWAY_UPSTREAM` | `http://127.0.0.1:8484` | Base URL of your local MCP server. |
+| `log_dir` | `GATEWAY_LOG_DIR` | `logs` | Where `proxy.log` goes. Relative paths are relative to the repo folder. |
+
+None of these values are secrets (Cloudflare's signature is what proves a token), but they describe your deployment, so the real file stays out of git.
+
+The upstream server's launch command lives in `server-command.cmd`. Any MCP server that supports the **streamable HTTP** transport works. Bind it to `127.0.0.1` on the `upstream` port.
+
+## 🚀 Usage
+
+Check both layers, then connect claude.ai:
 
 1. `curl -i http://127.0.0.1:8485/mcp` → `403` from the proxy (no JWT).
 2. `curl -i https://tools.example.com/mcp` → stopped by Access (login redirect or 401/403). The request never reaches your machine.
 3. In claude.ai: **Settings → Connectors → Add custom connector** → `https://tools.example.com/mcp` (use your server's MCP path). Connect, log in through Access, and the tools appear. They sync to the Claude mobile and desktop apps.
 4. `logs\proxy.log` shows one line per request with the verified email, method, path, and status. Request bodies are never logged.
 
-## Kill switch
+## Manage
+
+### Kill switch
 
 - **From anywhere (e.g. your phone):** Zero Trust → Access → Applications → your app → Policies → change the allow policy to **Block**. Or delete the `tools` DNS record, or delete the tunnel's public hostname.
 - **On the host (elevated PowerShell):** `.\remote-switch.ps1 off` stops and disables the `cloudflared` service and both tasks and kills anything still listening on the two ports. `.\remote-switch.ps1 on` undoes it, and `status` shows the current state.
 
-## Credential rotation
+### Credential rotation
 
 | Credential | How to rotate |
 |---|---|
@@ -167,22 +161,24 @@ This registers two scheduled tasks (`\MCP-Gateway\MCP Gateway Server` and `\MCP-
 | **The MCP server's own credentials** | Follow that server's docs, then restart the "MCP Gateway Server" task. |
 | **AUD tag / allowlist changes** | Edit `proxy-config.json` and restart the "MCP Gateway Proxy" task. |
 
-## Design limits & threat model
+## ⚠️ Known gaps
+
+### Threat model
 
 **Defends against:** anyone on the internet without a login; a leaked hostname; JWTs forged or signed by another key; tokens issued for a different Access application in the same team; expired tokens; and a too-broad Access policy (the origin's own email allowlist still applies).
 
 **Out of scope:** malware already running on the host (it can call the MCP server on localhost directly); a compromised Cloudflare account; vulnerabilities in, or prompt injection through, the MCP server and the data its tools return; and denial of service.
 
-Known limits and trade-offs:
+### Known limits and trade-offs
 
 - **Your identity provider's mailbox is the key.** With one-time PIN login, anyone who can read that inbox can request a code. Protect it with strong MFA, or use an identity provider that enforces MFA.
 - **The host must be online.** Sleep, reboots, and network drops take the connector offline. Turn off sleep on AC power if you want it always available.
 - **Managed OAuth is a beta.** Behavior and settings may change. The MCP authorization spec is moving from Dynamic Client Registration to Client ID Metadata Documents, with DCR deprecated after summer 2027, so expect to revisit the client registration settings.
-- **Refresh-grant lifetime is a trade-off.** A long refresh grant means fewer re-logins, but a stolen client token keeps working until the grant expires or you revoke the session. Shorter grants mean more logins. Know where your revoke button is (see Credential rotation).
+- **Refresh-grant lifetime is a trade-off.** A long refresh grant means fewer re-logins, but a stolen client token keeps working until the grant expires or you revoke the session. Shorter grants mean more logins. Know where your revoke button is (see [Credential rotation](#credential-rotation)).
 - **This authenticates *who*, not *what*.** Once a client is connected, it can call every tool the server exposes. MCP clients can auto-approve tools ("Always allow"). Set destructive tools to require approval in the client, or use a server that exposes only what you need.
 - **Single-tenant by design.** The allowlist is a handful of exact emails. There's no per-user or per-tool authorization.
 
-## Testing
+## 🛠️ Development
 
 ```bash
 uv run --script test_proxy.py
@@ -195,6 +191,25 @@ The suite starts a fake streamable-HTTP MCP server and the proxy on free localho
 - **Header hygiene:** `Authorization`, `Cookie`, `Origin`, and the Access JWT are stripped, and the upstream sees its own `Host`.
 - **Upstream down:** a valid token gets `502`, and a missing token still gets `403`.
 - **Fail-closed config:** missing file, invalid JSON, missing `aud`, empty allowlist, wildcard email, bad port, non-HTTP upstream. Environment overrides are tested too.
+
+| File | Purpose |
+|---|---|
+| `access_proxy.py` | The origin auth proxy (Starlette + httpx + PyJWT). Runs with `uv run --script`, dependencies declared inline. |
+| `test_proxy.py` | Self-contained tests with a fake MCP upstream and a throwaway signing key. No network or real server needed. |
+| `proxy-config.example.json` | Template for `proxy-config.json` (gitignored). |
+| `server-command.example.cmd` | Template for `server-command.cmd` (gitignored): the command that starts your MCP server. |
+| `run-proxy.cmd`, `run-server.cmd` | Launchers used by the scheduled tasks. They write to `logs\` with simple size-based rotation. |
+| `install-tasks.ps1` | Registers both launchers as boot-time scheduled tasks. |
+| `remote-switch.ps1` | Local kill switch: `off`, `on`, `status`. |
+| `gateway-ports.ps1` | Helper that reads the ports from your config for the two scripts above. |
+
+`access_proxy.py` is cross-platform. The `.cmd`/`.ps1` wrappers are for Windows; on Linux or macOS, run the same two commands under systemd or launchd instead.
+
+**No personal data goes in this repo.** Examples use `tools.example.com` and placeholder values. The real `proxy-config.json` and `server-command.cmd` are git-ignored.
+
+## Contributing
+
+Bug reports and ideas are welcome: [open an issue](https://github.com/OmarAlsaed01/mcp-access-gateway/issues). For a code change, fork the repo, make sure the tests above pass, and open a pull request.
 
 ## License
 
